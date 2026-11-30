@@ -99,9 +99,13 @@ class PositionRunSchedule:
             str(run.spec.run_id),
         ]
 
-    async def _run(self, run_id):
+    async def _load_run(self, run_id):
         run = await self.dispatcher.proposals.resolve_delivery_run(run_id)
         self.dispatcher._version(run)
+        return run
+
+    async def _run(self, run_id):
+        run = await self._load_run(run_id)
         await self.dispatcher._authority(run)
         return run
 
@@ -177,7 +181,7 @@ class PositionRunSchedule:
         if run_id.int % 16 != shard:
             raise ValueError("run in wrong shard")
         try:
-            run = await self._run(run_id)
+            run = await self._load_run(run_id)
         except RetiredAnnotationHistory:
             # Admitted against content from before the taxonomy migration, so it can
             # never be dispatched: a kept hint would repeat these reads every pass.
@@ -225,6 +229,9 @@ class PositionRunSchedule:
             else:
                 raise ValueError("unknown lifecycle state")
             return ScheduledAttempt(run_id, status)
+        # Confirm current authority right before dispatching; non-actionable states
+        # above neither dispatch nor delete the hint, so they skip authority round-trips.
+        await self.dispatcher._authority(run)
         # Never pass recover/retry_failed here. A competing scheduler still must
         # win the lifecycle claim, and expired work is never silently reclaimed.
         outcome = await self.dispatcher.dispatch(run_id)
@@ -321,10 +328,9 @@ class OwnerPositionRunSchedule(PositionRunSchedule):
         super()._bucket(shard)  # Preserve strict bounded-shard validation.
         return f"position-new-{self.owner_kind}-v1#{shard:02d}"
 
-    async def _run(self, run_id):
+    async def _load_run(self, run_id):
         run = await self.dispatcher.proposals.resolve_delivery_run(run_id)
         if run.spec.owner.kind != self.owner_kind:
             raise PermissionError("registered owner differs from scheduling lane")
         self.dispatcher._version(run)
-        await self.dispatcher._authority(run)
         return run
